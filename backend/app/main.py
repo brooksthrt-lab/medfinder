@@ -1,9 +1,10 @@
 import os
+from uuid import UUID
 
 import psycopg
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
-
+from pydantic import BaseModel, Field
 load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 
@@ -104,3 +105,98 @@ def search_medicines(q: str = Query(..., min_length=2, max_length=50)):
         }
         for r in rows
     ]    
+
+class RequestIn(BaseModel):
+    phone: str = Field(min_length=9, max_length=15)
+    medicine_id: UUID
+    lng: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90)
+    radius_m: int = Field(3000, ge=100, le=10000)
+
+
+@app.post("/requests", status_code=201)
+def create_request(body: RequestIn):
+    point = "ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography"
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            user = conn.execute(
+                """INSERT INTO users (phone) VALUES (%s)
+                   ON CONFLICT (phone) DO UPDATE SET phone = EXCLUDED.phone
+                   RETURNING id""",
+                (body.phone,),
+            ).fetchone()
+
+            med = conn.execute(
+                "SELECT 1 FROM medicines WHERE id = %s", (body.medicine_id,)
+            ).fetchone()
+            if med is None:
+                raise HTTPException(status_code=404, detail="Medicine not found")
+
+            req = conn.execute(
+                f"""INSERT INTO requests (user_id, medicine_id, location, radius_m)
+                    VALUES (%s, %s, {point}, %s)
+                    RETURNING id, expires_at""",
+                (user[0], body.medicine_id, body.lng, body.lat, body.radius_m),
+            ).fetchone()
+
+            count = conn.execute(
+                f"""SELECT count(*) FROM pharmacies
+                    WHERE status = 'approved' AND is_open = true
+                      AND ST_DWithin(location, {point}, %s)""",
+                (body.lng, body.lat, body.radius_m),
+            ).fetchone()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+
+    return {
+        "request_id": str(req[0]),
+        "expires_at": req[1].isoformat(),
+        "pharmacies_in_range": count[0],
+    }
+
+
+@app.get("/requests/{request_id}")
+def get_request(request_id: UUID):
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            req = conn.execute(
+                "SELECT status, expires_at FROM requests WHERE id = %s",
+                (request_id,),
+            ).fetchone()
+            if req is None:
+                raise HTTPException(status_code=404, detail="Request not found")
+            rows = conn.execute(
+                """SELECT p.id, p.name, p.phone, p.address,
+                          resp.available, resp.price_birr,
+                          ST_Distance(p.location, rq.location)
+                   FROM responses resp
+                   JOIN pharmacies p ON p.id = resp.pharmacy_id
+                   JOIN requests rq ON rq.id = resp.request_id
+                   WHERE resp.request_id = %s
+                   ORDER BY resp.available DESC,
+                            resp.price_birr NULLS LAST, 7""",
+                (request_id,),
+            ).fetchall()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+
+    return {
+        "status": req[0],
+        "expires_at": req[1].isoformat(),
+        "responses": [
+            {
+                "pharmacy_id": str(r[0]),
+                "name": r[1],
+                "phone": r[2],
+                "address": r[3],
+                "available": r[4],
+                "price_birr": float(r[5]) if r[5] is not None else None,
+                "distance_m": round(r[6]),
+            }
+            for r in rows
+        ],
+    }
