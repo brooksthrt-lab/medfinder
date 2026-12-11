@@ -64,3 +64,43 @@ def nearby_pharmacies(
         }
         for r in rows
     ]
+
+@app.get("/medicines/search")
+def search_medicines(q: str = Query(..., min_length=2, max_length=50)):
+    q = q.strip()
+    sql = """
+        SELECT id, name, strength, form, aliases,
+               GREATEST(
+                   similarity(name, %(q)s),
+                   COALESCE(
+                       (SELECT max(similarity(a, %(q)s)) FROM unnest(aliases) AS a),
+                       0
+                   )
+               ) AS score
+        FROM medicines
+        WHERE similarity(name, %(q)s) > 0.25
+           OR name ILIKE %(prefix)s
+           OR EXISTS (
+                SELECT 1 FROM unnest(aliases) AS a
+                WHERE similarity(a, %(q)s) > 0.25 OR a ILIKE %(prefix)s
+              )
+        ORDER BY score DESC, name
+        LIMIT 10
+    """
+    params = {"q": q, "prefix": q + "%"}
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            rows = conn.execute(sql, params).fetchall()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+
+    return [
+        {
+            "id": str(r[0]),
+            "name": r[1],
+            "strength": r[2],
+            "form": r[3],
+            "aliases": r[4],
+        }
+        for r in rows
+    ]    
