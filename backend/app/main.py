@@ -200,3 +200,56 @@ def get_request(request_id: UUID):
             for r in rows
         ],
     }
+
+class ResponseIn(BaseModel):
+    pharmacy_id: UUID
+    available: bool
+    price_birr: float | None = Field(None, ge=0, le=1000000)
+
+
+@app.post("/requests/{request_id}/responses", status_code=201)
+def reply_to_request(request_id: UUID, body: ResponseIn):
+    if body.available and body.price_birr is None:
+        raise HTTPException(
+            status_code=422, detail="price_birr is required when available is true"
+        )
+    price = body.price_birr if body.available else None
+
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            req = conn.execute(
+                "SELECT status, expires_at > now() FROM requests WHERE id = %s",
+                (request_id,),
+            ).fetchone()
+            if req is None:
+                raise HTTPException(status_code=404, detail="Request not found")
+            if req[0] != "open" or not req[1]:
+                raise HTTPException(status_code=409, detail="Request is closed or expired")
+
+            eligible = conn.execute(
+                """SELECT 1 FROM pharmacies p, requests r
+                   WHERE p.id = %s AND r.id = %s
+                     AND p.status = 'approved' AND p.is_open = true
+                     AND ST_DWithin(p.location, r.location, r.radius_m)""",
+                (body.pharmacy_id, request_id),
+            ).fetchone()
+            if eligible is None:
+                raise HTTPException(
+                    status_code=403, detail="Pharmacy is not eligible for this request"
+                )
+
+            row = conn.execute(
+                """INSERT INTO responses (request_id, pharmacy_id, available, price_birr)
+                   VALUES (%s, %s, %s, %s)
+                   ON CONFLICT (request_id, pharmacy_id)
+                   DO UPDATE SET available = EXCLUDED.available,
+                                 price_birr = EXCLUDED.price_birr
+                   RETURNING id""",
+                (request_id, body.pharmacy_id, body.available, price),
+            ).fetchone()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+
+    return {"response_id": str(row[0])}    
