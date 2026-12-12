@@ -169,7 +169,9 @@ def get_request(request_id: UUID):
     try:
         with psycopg.connect(DATABASE_URL) as conn:
             req = conn.execute(
-                "SELECT status, expires_at FROM requests WHERE id = %s",
+                """SELECT r.status, r.expires_at, m.name, m.strength, m.form
+                   FROM requests r JOIN medicines m ON m.id = r.medicine_id
+                   WHERE r.id = %s""",
                 (request_id,),
             ).fetchone()
             if req is None:
@@ -177,7 +179,8 @@ def get_request(request_id: UUID):
             rows = conn.execute(
                 """SELECT p.id, p.name, p.phone, p.address,
                           resp.available, resp.price_birr,
-                          ST_Distance(p.location, rq.location)
+                          ST_Distance(p.location, rq.location),
+                          ST_X(p.location::geometry), ST_Y(p.location::geometry)
                    FROM responses resp
                    JOIN pharmacies p ON p.id = resp.pharmacy_id
                    JOIN requests rq ON rq.id = resp.request_id
@@ -194,6 +197,7 @@ def get_request(request_id: UUID):
     return {
         "status": req[0],
         "expires_at": req[1].isoformat(),
+        "medicine": " ".join(x for x in (req[2], req[3], req[4]) if x),
         "responses": [
             {
                 "pharmacy_id": str(r[0]),
@@ -203,6 +207,8 @@ def get_request(request_id: UUID):
                 "available": r[4],
                 "price_birr": float(r[5]) if r[5] is not None else None,
                 "distance_m": round(r[6]),
+                "lng": r[7],
+                "lat": r[8],
             }
             for r in rows
         ],
