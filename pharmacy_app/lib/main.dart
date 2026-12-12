@@ -6,6 +6,11 @@ import 'api.dart';
 import 'request_map.dart';
 import 'history.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'gate.dart';
+import 'register.dart';
+
 void main() => runApp(const PharmacyApp());
 
 class PharmacyApp extends StatelessWidget {
@@ -16,7 +21,77 @@ class PharmacyApp extends StatelessWidget {
     return MaterialApp(
       title: 'MedFinder Pharmacy',
       theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-      home: const PickerScreen(),
+      home: const StartScreen(),
+    );
+  }
+}
+
+class StartScreen extends StatefulWidget {
+  const StartScreen({super.key});
+
+  @override
+  State<StartScreen> createState() => _StartScreenState();
+}
+
+class _StartScreenState extends State<StartScreen> {
+  bool _checked = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    final prefs = await SharedPreferences.getInstance();
+    final id = prefs.getString('pharmacy_id');
+    if (!mounted) return;
+    if (id != null) {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => GateScreen(pharmacyId: id)),
+      );
+    } else {
+      setState(() => _checked = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_checked) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('MedFinder Pharmacy')),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.local_pharmacy, size: 64, color: Colors.teal),
+              const SizedBox(height: 16),
+              const Text('Get requests from patients near you',
+                  textAlign: TextAlign.center),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const RegisterScreen()),
+                ),
+                child: const Text('Register my pharmacy'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const PickerScreen()),
+                ),
+                child: const Text('Developer: choose a test pharmacy'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -283,10 +358,15 @@ class _InboxScreenState extends State<InboxScreen> {
       );
     }
 
-        return Scaffold(
+            return Scaffold(
       appBar: AppBar(
         title: Text(widget.pharmacy.name),
-                actions: [
+        actions: [
+          IconButton(
+            tooltip: 'Sign out',
+            icon: const Icon(Icons.logout),
+            onPressed: () => signOut(context),
+          ),
           IconButton(
             tooltip: 'My replies',
             icon: const Icon(Icons.history),

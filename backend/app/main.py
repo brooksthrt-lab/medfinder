@@ -1,13 +1,17 @@
 import os
+import secrets
+from typing import Literal
 from uuid import UUID
 
 import psycopg
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+
 load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
+ADMIN_KEY = os.getenv("ADMIN_KEY")
 
 app = FastAPI(title="MedFinder API")
 app.add_middleware(
@@ -405,4 +409,94 @@ def pharmacy_history(pharmacy_id: UUID):
             "request_open": r[6],
         }
         for r in rows
-    ]           
+    ]  
+
+class RegisterIn(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    phone: str = Field(min_length=9, max_length=15)
+    license_no: str = Field(min_length=3, max_length=50)
+    address: str | None = Field(None, max_length=200)
+    lng: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90)
+
+
+@app.post("/pharmacies/register", status_code=201)
+def register_pharmacy(body: RegisterIn):
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            row = conn.execute(
+                """INSERT INTO pharmacies (name, phone, license_no, address, location)
+                   VALUES (%s, %s, %s, %s,
+                           ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography)
+                   RETURNING id""",
+                (
+                    body.name.strip(),
+                    body.phone.strip(),
+                    body.license_no.strip(),
+                    body.address.strip() if body.address else None,
+                    body.lng,
+                    body.lat,
+                ),
+            ).fetchone()
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(
+            status_code=409, detail="A pharmacy with this phone is already registered"
+        )
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    return {"pharmacy_id": str(row[0]), "status": "pending"}
+
+
+def require_admin(x_admin_key: str | None = Header(None)):
+    if (
+        not ADMIN_KEY
+        or not x_admin_key
+        or not secrets.compare_digest(x_admin_key.encode(), ADMIN_KEY.encode())
+    ):
+        raise HTTPException(status_code=401, detail="Admin key required")
+
+
+class StatusIn(BaseModel):
+    status: Literal["approved", "suspended"]
+
+
+@app.get("/admin/pharmacies", dependencies=[Depends(require_admin)])
+def admin_list(
+    status: Literal["pending", "approved", "suspended"] = "pending",
+):
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            rows = conn.execute(
+                """SELECT id, name, phone, license_no, address, created_at,
+                          ST_X(location::geometry), ST_Y(location::geometry)
+                   FROM pharmacies WHERE status = %s ORDER BY created_at""",
+                (status,),
+            ).fetchall()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    return [
+        {
+            "id": str(r[0]), "name": r[1], "phone": r[2], "license_no": r[3],
+            "address": r[4], "created_at": r[5].isoformat(),
+            "lng": r[6], "lat": r[7],
+        }
+        for r in rows
+    ]
+
+
+@app.post(
+    "/admin/pharmacies/{pharmacy_id}/status",
+    dependencies=[Depends(require_admin)],
+)
+def admin_set_status(pharmacy_id: UUID, body: StatusIn):
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            row = conn.execute(
+                "UPDATE pharmacies SET status = %s WHERE id = %s RETURNING status",
+                (body.status, pharmacy_id),
+            ).fetchone()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    if row is None:
+        raise HTTPException(status_code=404, detail="Pharmacy not found")
+    return {"status": row[0]}         

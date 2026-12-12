@@ -11,7 +11,7 @@ CREATE TABLE users (
 CREATE TABLE pharmacies (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name TEXT NOT NULL,
-    phone TEXT NOT NULL,
+    phone TEXT UNIQUE NOT NULL,
     license_no TEXT,
     address TEXT,
     location GEOGRAPHY(Point, 4326) NOT NULL,

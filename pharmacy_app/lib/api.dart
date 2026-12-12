@@ -126,3 +126,37 @@ Future<List<HistoryItem>> fetchHistory(String pharmacyId) async {
       .map((j) => HistoryItem.fromJson(j))
       .toList();
 }
+
+Future<String> registerPharmacy({
+  required String name,
+  required String phone,
+  required String license,
+  String? address,
+  required double lng,
+  required double lat,
+}) async {
+  final res = await http
+      .post(
+        Uri.parse('$apiBase/pharmacies/register'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'name': name,
+          'phone': phone,
+          'license_no': license,
+          'address': address,
+          'lng': lng,
+          'lat': lat,
+        }),
+      )
+      .timeout(_timeout);
+  if (res.statusCode != 201) throw Exception(_detail(res));
+  return jsonDecode(res.body)['pharmacy_id'] as String;
+}
+
+Future<({String name, String status})> fetchPharmacyInfo(String id) async {
+  final res =
+      await http.get(Uri.parse('$apiBase/pharmacies/$id')).timeout(_timeout);
+  if (res.statusCode != 200) throw Exception(_detail(res));
+  final j = jsonDecode(res.body);
+  return (name: j['name'] as String, status: j['status'] as String);
+}
