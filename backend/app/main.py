@@ -266,7 +266,11 @@ def pharmacy_inbox(pharmacy_id: UUID):
     sql = """
         SELECT r.id, m.name, m.strength, m.form,
                r.created_at, r.expires_at,
-               ST_Distance(p.location, r.location)
+               ST_Distance(p.location, r.location),
+               ST_X(ST_SnapToGrid(r.location::geometry, 0.005)),
+               ST_Y(ST_SnapToGrid(r.location::geometry, 0.005)),
+               ST_X(p.location::geometry),
+               ST_Y(p.location::geometry)
         FROM requests r
         JOIN medicines m ON m.id = r.medicine_id
         JOIN pharmacies p ON p.id = %s
@@ -303,11 +307,14 @@ def pharmacy_inbox(pharmacy_id: UUID):
             "form": r[3],
             "created_at": r[4].isoformat(),
             "expires_at": r[5].isoformat(),
-            "distance_m": round(r[6]),
+            "distance_m": max(100, int(round(r[6], -2))),
+            "approx_lng": r[7],
+            "approx_lat": r[8],
+            "pharmacy_lng": r[9],
+            "pharmacy_lat": r[10],
         }
         for r in rows
-    ]  
-
+    ]
 @app.get("/pharmacies")
 def list_pharmacies():
     # TEMPORARY dev helper for the pharmacy picker. Remove when login exists.

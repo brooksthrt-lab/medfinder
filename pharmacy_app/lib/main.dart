@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'api.dart';
+import 'request_map.dart';
 
 void main() => runApp(const PharmacyApp());
 
@@ -207,12 +208,21 @@ class _InboxScreenState extends State<InboxScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(r.title,
+                                            Text(r.title,
                           style: Theme.of(context).textTheme.titleMedium),
                       const SizedBox(height: 4),
                       Text(
                           '${_distance(r.distanceM)} away \u00b7 '
                           '${r.expiresAt.difference(DateTime.now()).inMinutes} min left'),
+                      TextButton.icon(
+                        onPressed: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => RequestMapScreen(request: r)),
+                        ),
+                        icon: const Icon(Icons.map_outlined),
+                        label: const Text('See area on map'),
+                      ),
                       const SizedBox(height: 12),
                       Row(
                         children: [

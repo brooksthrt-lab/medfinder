@@ -18,6 +18,10 @@ class IncomingRequest {
   final String? form;
   final int distanceM;
   final DateTime expiresAt;
+  final double approxLng;
+  final double approxLat;
+  final double pharmacyLng;
+  final double pharmacyLat;
 
   IncomingRequest.fromJson(Map<String, dynamic> j)
       : id = j['request_id'],
@@ -25,7 +29,11 @@ class IncomingRequest {
         strength = j['strength'],
         form = j['form'],
         distanceM = j['distance_m'],
-        expiresAt = DateTime.parse(j['expires_at']);
+        expiresAt = DateTime.parse(j['expires_at']),
+        approxLng = (j['approx_lng'] as num).toDouble(),
+        approxLat = (j['approx_lat'] as num).toDouble(),
+        pharmacyLng = (j['pharmacy_lng'] as num).toDouble(),
+        pharmacyLat = (j['pharmacy_lat'] as num).toDouble();
 
   String get title =>
       [medicine, strength, form].where((s) => s != null).join(' ');
