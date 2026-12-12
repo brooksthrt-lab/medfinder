@@ -259,4 +259,51 @@ def reply_to_request(request_id: UUID, body: ResponseIn):
     except Exception:
         raise HTTPException(status_code=503, detail="Database unreachable")
 
-    return {"response_id": str(row[0])}    
+    return {"response_id": str(row[0])}
+
+@app.get("/pharmacies/{pharmacy_id}/requests")
+def pharmacy_inbox(pharmacy_id: UUID):
+    sql = """
+        SELECT r.id, m.name, m.strength, m.form,
+               r.created_at, r.expires_at,
+               ST_Distance(p.location, r.location)
+        FROM requests r
+        JOIN medicines m ON m.id = r.medicine_id
+        JOIN pharmacies p ON p.id = %s
+        WHERE r.status = 'open'
+          AND r.expires_at > now()
+          AND ST_DWithin(p.location, r.location, r.radius_m)
+          AND NOT EXISTS (
+                SELECT 1 FROM responses x
+                WHERE x.request_id = r.id AND x.pharmacy_id = p.id
+              )
+        ORDER BY r.created_at DESC
+    """
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            ph = conn.execute(
+                "SELECT status, is_open FROM pharmacies WHERE id = %s",
+                (pharmacy_id,),
+            ).fetchone()
+            if ph is None:
+                raise HTTPException(status_code=404, detail="Pharmacy not found")
+            if ph[0] != "approved" or not ph[1]:
+                return []
+            rows = conn.execute(sql, (pharmacy_id,)).fetchall()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+
+    return [
+        {
+            "request_id": str(r[0]),
+            "medicine": r[1],
+            "strength": r[2],
+            "form": r[3],
+            "created_at": r[4].isoformat(),
+            "expires_at": r[5].isoformat(),
+            "distance_m": round(r[6]),
+        }
+        for r in rows
+    ]        
