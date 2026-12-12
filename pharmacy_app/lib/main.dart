@@ -89,11 +89,13 @@ class _InboxScreenState extends State<InboxScreen> {
   List<IncomingRequest>? _items;
   String? _error;
   Timer? _timer;
+  bool? _isOpen;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _loadStatus();
     _timer = Timer.periodic(const Duration(seconds: 10), (_) => _load());
   }
 
@@ -101,6 +103,30 @@ class _InboxScreenState extends State<InboxScreen> {
   void dispose() {
     _timer?.cancel();
     super.dispose();
+  }
+
+    Future<void> _loadStatus() async {
+    try {
+      final open = await fetchIsOpen(widget.pharmacy.id);
+      if (!mounted) return;
+      setState(() => _isOpen = open);
+    } catch (_) {
+      // The inbox view already shows connection problems.
+    }
+  }
+
+  Future<void> _toggle(bool value) async {
+    final previous = _isOpen;
+    setState(() => _isOpen = value);
+    try {
+      await setIsOpen(widget.pharmacy.id, value);
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isOpen = previous);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not change status: $e')));
+    }
   }
 
   Future<void> _load() async {
@@ -189,7 +215,13 @@ class _InboxScreenState extends State<InboxScreen> {
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(12),
-          children: [
+                    children: [
+            if (_isOpen == false)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('You are closed. New requests are paused.',
+                    style: TextStyle(color: Colors.orange)),
+              ),
             if (_error != null)
               const Padding(
                 padding: EdgeInsets.only(bottom: 8),
@@ -250,8 +282,17 @@ class _InboxScreenState extends State<InboxScreen> {
       );
     }
 
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.pharmacy.name)),
+        return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.pharmacy.name),
+        actions: [
+          if (_isOpen != null) ...[
+            Text(_isOpen! ? 'Open' : 'Closed'),
+            Switch(value: _isOpen!, onChanged: _toggle),
+            const SizedBox(width: 8),
+          ],
+        ],
+      ),
       body: body,
     );
   }

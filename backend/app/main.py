@@ -325,4 +325,39 @@ def list_pharmacies():
             ).fetchall()
     except Exception:
         raise HTTPException(status_code=503, detail="Database unreachable")
-    return [{"id": str(r[0]), "name": r[1]} for r in rows]          
+    return [{"id": str(r[0]), "name": r[1]} for r in rows]  
+
+class OpenIn(BaseModel):
+    is_open: bool
+
+
+@app.get("/pharmacies/{pharmacy_id}")
+def get_pharmacy(pharmacy_id: UUID):
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            row = conn.execute(
+                "SELECT name, status, is_open FROM pharmacies WHERE id = %s",
+                (pharmacy_id,),
+            ).fetchone()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    if row is None:
+        raise HTTPException(status_code=404, detail="Pharmacy not found")
+    return {"id": str(pharmacy_id), "name": row[0], "status": row[1], "is_open": row[2]}
+
+
+@app.patch("/pharmacies/{pharmacy_id}/open")
+def set_pharmacy_open(pharmacy_id: UUID, body: OpenIn):
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            row = conn.execute(
+                """UPDATE pharmacies SET is_open = %s
+                   WHERE id = %s AND status = 'approved'
+                   RETURNING is_open""",
+                (body.is_open, pharmacy_id),
+            ).fetchone()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    if row is None:
+        raise HTTPException(status_code=404, detail="Approved pharmacy not found")
+    return {"is_open": row[0]}            

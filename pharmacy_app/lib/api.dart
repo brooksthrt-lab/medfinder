@@ -80,3 +80,22 @@ Future<void> sendReply(
       .timeout(_timeout);
   if (res.statusCode != 201) throw Exception(_detail(res));
 }
+
+Future<bool> fetchIsOpen(String pharmacyId) async {
+  final res = await http
+      .get(Uri.parse('$apiBase/pharmacies/$pharmacyId'))
+      .timeout(_timeout);
+  if (res.statusCode != 200) throw Exception(_detail(res));
+  return jsonDecode(res.body)['is_open'] as bool;
+}
+
+Future<void> setIsOpen(String pharmacyId, bool value) async {
+  final res = await http
+      .patch(
+        Uri.parse('$apiBase/pharmacies/$pharmacyId/open'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'is_open': value}),
+      )
+      .timeout(_timeout);
+  if (res.statusCode != 200) throw Exception(_detail(res));
+}
