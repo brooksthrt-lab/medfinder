@@ -306,4 +306,16 @@ def pharmacy_inbox(pharmacy_id: UUID):
             "distance_m": round(r[6]),
         }
         for r in rows
-    ]        
+    ]  
+
+@app.get("/pharmacies")
+def list_pharmacies():
+    # TEMPORARY dev helper for the pharmacy picker. Remove when login exists.
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            rows = conn.execute(
+                "SELECT id, name FROM pharmacies WHERE status = 'approved' ORDER BY name"
+            ).fetchall()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    return [{"id": str(r[0]), "name": r[1]} for r in rows]          

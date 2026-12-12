@@ -1,9 +1,8 @@
-import 'dart:convert';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 
-const apiBase = 'http://127.0.0.1:8000';
+import 'api.dart';
 
 void main() => runApp(const PharmacyApp());
 
@@ -15,76 +14,235 @@ class PharmacyApp extends StatelessWidget {
     return MaterialApp(
       title: 'MedFinder Pharmacy',
       theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-      home: const StatusScreen(),
+      home: const PickerScreen(),
     );
   }
 }
 
-class StatusScreen extends StatefulWidget {
-  const StatusScreen({super.key});
+// Temporary "who am I" screen until real login exists.
+class PickerScreen extends StatefulWidget {
+  const PickerScreen({super.key});
 
   @override
-  State<StatusScreen> createState() => _StatusScreenState();
+  State<PickerScreen> createState() => _PickerScreenState();
 }
 
-class _StatusScreenState extends State<StatusScreen> {
-  late Future<String> _status;
-
-  @override
-  void initState() {
-    super.initState();
-    _status = _check();
-  }
-
-  Future<String> _check() async {
-    final res = await http
-        .get(Uri.parse('$apiBase/health/db'))
-        .timeout(const Duration(seconds: 5));
-    if (res.statusCode != 200) {
-      throw Exception('Server replied ${res.statusCode}');
-    }
-    final data = jsonDecode(res.body);
-    return 'Database: ${data['database']}\nPostGIS: ${data['postgis']}';
-  }
+class _PickerScreenState extends State<PickerScreen> {
+  late Future<List<Pharmacy>> _pharmacies = fetchPharmacies();
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('MedFinder Pharmacy')),
-      body: Center(
-        child: FutureBuilder<String>(
-          future: _status,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const CircularProgressIndicator();
-            }
-            if (snapshot.hasError) {
-              return Column(
+      appBar: AppBar(title: const Text('Choose your pharmacy (test)')),
+      body: FutureBuilder<List<Pharmacy>>(
+        future: _pharmacies,
+        builder: (context, snap) {
+          if (snap.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snap.hasError) {
+            return Center(
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.error_outline, size: 48, color: Colors.red),
-                  const SizedBox(height: 12),
-                  Text('Cannot reach the server\n${snapshot.error}',
+                  Text('Cannot reach the server\n${snap.error}',
                       textAlign: TextAlign.center),
                   const SizedBox(height: 12),
                   FilledButton(
-                    onPressed: () => setState(() => _status = _check()),
+                    onPressed: () =>
+                        setState(() => _pharmacies = fetchPharmacies()),
                     child: const Text('Retry'),
                   ),
                 ],
-              );
-            }
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.check_circle, size: 48, color: Colors.green),
-                const SizedBox(height: 12),
-                Text(snapshot.data!, textAlign: TextAlign.center),
-              ],
+              ),
             );
-          },
-        ),
+          }
+          return ListView(
+            children: [
+              for (final p in snap.data!)
+                ListTile(
+                  leading: const Icon(Icons.local_pharmacy),
+                  title: Text(p.name),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => InboxScreen(pharmacy: p)),
+                  ),
+                ),
+            ],
+          );
+        },
       ),
+    );
+  }
+}
+
+class InboxScreen extends StatefulWidget {
+  final Pharmacy pharmacy;
+  const InboxScreen({super.key, required this.pharmacy});
+
+  @override
+  State<InboxScreen> createState() => _InboxScreenState();
+}
+
+class _InboxScreenState extends State<InboxScreen> {
+  List<IncomingRequest>? _items;
+  String? _error;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _timer = Timer.periodic(const Duration(seconds: 10), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final items = await fetchInbox(widget.pharmacy.id);
+      if (!mounted) return;
+      setState(() {
+        _items = items;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = e.toString());
+    }
+  }
+
+  Future<double?> _askPrice(IncomingRequest r) {
+    final controller = TextEditingController();
+    return showDialog<double>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Price for ${r.medicine}'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(labelText: 'Price', suffixText: 'birr'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              final v = double.tryParse(controller.text.trim());
+              if (v != null && v > 0) Navigator.pop(ctx, v);
+            },
+            child: const Text('Send'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _reply(IncomingRequest r, bool available) async {
+    double? price;
+    if (available) {
+      price = await _askPrice(r);
+      if (price == null) return;
+    }
+    try {
+      await sendReply(r.id, widget.pharmacy.id, available, price);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Reply sent')));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Could not send: $e')));
+    }
+    await _load();
+  }
+
+  String _distance(int m) =>
+      m < 1000 ? '$m m' : '${(m / 1000).toStringAsFixed(1)} km';
+
+  @override
+  Widget build(BuildContext context) {
+    final items = _items;
+    Widget body;
+    if (items == null && _error == null) {
+      body = const Center(child: CircularProgressIndicator());
+    } else if (items == null) {
+      body = Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Cannot reach the server\n$_error', textAlign: TextAlign.center),
+            const SizedBox(height: 12),
+            FilledButton(onPressed: _load, child: const Text('Retry')),
+          ],
+        ),
+      );
+    } else {
+      body = RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12),
+          children: [
+            if (_error != null)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('Connection problem, showing last known requests',
+                    style: TextStyle(color: Colors.red)),
+              ),
+            if (items.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 80),
+                child: Center(child: Text('No new requests')),
+              ),
+            for (final r in items)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(r.title,
+                          style: Theme.of(context).textTheme.titleMedium),
+                      const SizedBox(height: 4),
+                      Text(
+                          '${_distance(r.distanceM)} away \u00b7 '
+                          '${r.expiresAt.difference(DateTime.now()).inMinutes} min left'),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () => _reply(r, true),
+                              child: const Text('Yes, we have it'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: () => _reply(r, false),
+                              child: const Text('No'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.pharmacy.name)),
+      body: body,
     );
   }
 }
