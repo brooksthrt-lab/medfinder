@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'api.dart';
 import 'request_map.dart';
+import 'history.dart';
 
 void main() => runApp(const PharmacyApp());
 
@@ -285,7 +286,16 @@ class _InboxScreenState extends State<InboxScreen> {
         return Scaffold(
       appBar: AppBar(
         title: Text(widget.pharmacy.name),
-        actions: [
+                actions: [
+          IconButton(
+            tooltip: 'My replies',
+            icon: const Icon(Icons.history),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) => HistoryScreen(pharmacy: widget.pharmacy)),
+            ),
+          ),
           if (_isOpen != null) ...[
             Text(_isOpen! ? 'Open' : 'Closed'),
             Switch(value: _isOpen!, onChanged: _toggle),

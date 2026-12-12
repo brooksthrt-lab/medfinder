@@ -99,3 +99,30 @@ Future<void> setIsOpen(String pharmacyId, bool value) async {
       .timeout(_timeout);
   if (res.statusCode != 200) throw Exception(_detail(res));
 }
+
+class HistoryItem {
+  final String title;
+  final bool available;
+  final double? price;
+  final DateTime repliedAt;
+  final bool requestOpen;
+
+  HistoryItem.fromJson(Map<String, dynamic> j)
+      : title = [j['medicine'], j['strength'], j['form']]
+            .where((s) => s != null)
+            .join(' '),
+        available = j['available'],
+        price = (j['price_birr'] as num?)?.toDouble(),
+        repliedAt = DateTime.parse(j['replied_at']),
+        requestOpen = j['request_open'];
+}
+
+Future<List<HistoryItem>> fetchHistory(String pharmacyId) async {
+  final res = await http
+      .get(Uri.parse('$apiBase/pharmacies/$pharmacyId/history'))
+      .timeout(_timeout);
+  if (res.statusCode != 200) throw Exception(_detail(res));
+  return (jsonDecode(res.body) as List)
+      .map((j) => HistoryItem.fromJson(j))
+      .toList();
+}

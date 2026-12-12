@@ -360,4 +360,43 @@ def set_pharmacy_open(pharmacy_id: UUID, body: OpenIn):
         raise HTTPException(status_code=503, detail="Database unreachable")
     if row is None:
         raise HTTPException(status_code=404, detail="Approved pharmacy not found")
-    return {"is_open": row[0]}            
+    return {"is_open": row[0]} 
+
+@app.get("/pharmacies/{pharmacy_id}/history")
+def pharmacy_history(pharmacy_id: UUID):
+    sql = """
+        SELECT m.name, m.strength, m.form,
+               resp.available, resp.price_birr, resp.created_at,
+               (r.status = 'open' AND r.expires_at > now())
+        FROM responses resp
+        JOIN requests r ON r.id = resp.request_id
+        JOIN medicines m ON m.id = r.medicine_id
+        WHERE resp.pharmacy_id = %s
+        ORDER BY resp.created_at DESC
+        LIMIT 50
+    """
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            ph = conn.execute(
+                "SELECT 1 FROM pharmacies WHERE id = %s", (pharmacy_id,)
+            ).fetchone()
+            if ph is None:
+                raise HTTPException(status_code=404, detail="Pharmacy not found")
+            rows = conn.execute(sql, (pharmacy_id,)).fetchall()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+
+    return [
+        {
+            "medicine": r[0],
+            "strength": r[1],
+            "form": r[2],
+            "available": r[3],
+            "price_birr": float(r[4]) if r[4] is not None else None,
+            "replied_at": r[5].isoformat(),
+            "request_open": r[6],
+        }
+        for r in rows
+    ]           
