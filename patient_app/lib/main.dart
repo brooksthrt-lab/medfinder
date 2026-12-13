@@ -5,9 +5,20 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import 'api.dart';
+import 'login.dart';
 import 'request_screen.dart';
 
-void main() => runApp(const PatientApp());
+final navigatorKey = GlobalKey<NavigatorState>();
+
+void main() {
+  onSessionExpired = () {
+    navigatorKey.currentState?.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const PhoneScreen()),
+      (_) => false,
+    );
+  };
+  runApp(const PatientApp());
+}
 
 class PatientApp extends StatelessWidget {
   const PatientApp({super.key});
@@ -16,10 +27,38 @@ class PatientApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'MedFinder',
+      navigatorKey: navigatorKey,
       theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
-      home: const HomeScreen(),
+      home: const StartScreen(),
     );
   }
+}
+
+class StartScreen extends StatefulWidget {
+  const StartScreen({super.key});
+
+  @override
+  State<StartScreen> createState() => _StartScreenState();
+}
+
+class _StartScreenState extends State<StartScreen> {
+  @override
+  void initState() {
+    super.initState();
+    loadSession().then((hasToken) {
+      if (!mounted) return;
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => hasToken ? const HomeScreen() : const PhoneScreen(),
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      const Scaffold(body: Center(child: CircularProgressIndicator()));
 }
 
 class HomeScreen extends StatefulWidget {
@@ -69,7 +108,7 @@ class _HomeScreenState extends State<HomeScreen> {
       } catch (e) {
         if (!mounted) return;
         setState(() {
-          _error = e.toString();
+          _error = errorText(e);
           _loading = false;
         });
       }
@@ -95,8 +134,8 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Could not send request: $e')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not send request: ${errorText(e)}')));
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -105,7 +144,16 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('MedFinder')),
+      appBar: AppBar(
+        title: const Text('MedFinder'),
+        actions: [
+          IconButton(
+            tooltip: 'Log out',
+            icon: const Icon(Icons.logout),
+            onPressed: () => logout(context),
+          ),
+        ],
+      ),
       body: Column(
         children: [
           SizedBox(
