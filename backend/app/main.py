@@ -9,9 +9,30 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+import hashlib
+import hmac
+import re
+from datetime import datetime, timedelta, timezone
+
+import jwt
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
 load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
 ADMIN_KEY = os.getenv("ADMIN_KEY")
+
+JWT_SECRET = os.getenv("JWT_SECRET")
+DEV_CODE = os.getenv("DEV_CODE")
+
+CODE_TTL_MIN = 5
+MAX_ATTEMPTS = 5
+MAX_CODES_PER_HOUR = 5
+TOKEN_DAYS = 30
+
+if not JWT_SECRET or len(JWT_SECRET) < 32:
+    raise RuntimeError("Set JWT_SECRET (32+ characters) in backend/.env")
+if DEV_CODE:
+    print("WARNING: DEV_CODE is set, so every login code is fixed. Development only.")
 
 app = FastAPI(title="MedFinder API")
 app.add_middleware(
@@ -499,4 +520,128 @@ def admin_set_status(pharmacy_id: UUID, body: StatusIn):
         raise HTTPException(status_code=503, detail="Database unreachable")
     if row is None:
         raise HTTPException(status_code=404, detail="Pharmacy not found")
-    return {"status": row[0]}         
+    return {"status": row[0]}   
+
+def normalize_phone(raw: str) -> str:
+    p = re.sub(r"[\s\-()]", "", raw)
+    if re.fullmatch(r"0[79]\d{8}", p):
+        p = "+251" + p[1:]
+    elif re.fullmatch(r"251[79]\d{8}", p):
+        p = "+" + p
+    if not re.fullmatch(r"\+\d{10,15}", p):
+        raise HTTPException(status_code=422, detail="Enter a valid phone number")
+    return p
+
+
+def hash_code(phone: str, code: str) -> str:
+    return hmac.new(
+        JWT_SECRET.encode(), f"{phone}:{code}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+class CodeRequestIn(BaseModel):
+    phone: str = Field(min_length=9, max_length=20)
+
+
+class VerifyIn(BaseModel):
+    phone: str = Field(min_length=9, max_length=20)
+    code: str = Field(pattern=r"^\d{6}$")
+    role: Literal["patient", "pharmacy"]
+
+
+@app.post("/auth/request-code")
+def request_code(body: CodeRequestIn):
+    phone = normalize_phone(body.phone)
+    code = DEV_CODE or f"{secrets.randbelow(1_000_000):06d}"
+    expires = datetime.now(timezone.utc) + timedelta(minutes=CODE_TTL_MIN)
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            recent = conn.execute(
+                """SELECT count(*) FROM login_codes
+                   WHERE phone = %s AND created_at > now() - interval '1 hour'""",
+                (phone,),
+            ).fetchone()[0]
+            too_many = recent >= MAX_CODES_PER_HOUR
+            if not too_many:
+                conn.execute(
+                    """INSERT INTO login_codes (phone, code_hash, expires_at)
+                       VALUES (%s, %s, %s)""",
+                    (phone, hash_code(phone, code), expires),
+                )
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    if too_many:
+        raise HTTPException(
+            status_code=429, detail="Too many codes requested. Try again later."
+        )
+    # Development stand-in for an SMS provider.
+    print(f"[DEV] Login code for {phone}: {code}")
+    return {"sent": True}
+
+
+@app.post("/auth/verify-code")
+def verify_code(body: VerifyIn):
+    phone = normalize_phone(body.phone)
+    outcome = "invalid"
+    try:
+        with psycopg.connect(DATABASE_URL) as conn:
+            row = conn.execute(
+                """SELECT id, code_hash, attempts FROM login_codes
+                   WHERE phone = %s AND used = false AND expires_at > now()
+                   ORDER BY created_at DESC LIMIT 1
+                   FOR UPDATE""",
+                (phone,),
+            ).fetchone()
+            if row is not None:
+                if row[2] >= MAX_ATTEMPTS:
+                    outcome = "locked"
+                elif hmac.compare_digest(row[1], hash_code(phone, body.code)):
+                    conn.execute(
+                        "UPDATE login_codes SET used = true WHERE id = %s", (row[0],)
+                    )
+                    outcome = "ok"
+                else:
+                    conn.execute(
+                        "UPDATE login_codes SET attempts = attempts + 1 WHERE id = %s",
+                        (row[0],),
+                    )
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unreachable")
+
+    # Raised after the with-block so the attempt counter is committed first.
+    if outcome == "locked":
+        raise HTTPException(
+            status_code=429, detail="Too many wrong tries. Request a new code."
+        )
+    if outcome != "ok":
+        raise HTTPException(status_code=401, detail="Wrong or expired code")
+
+    token = jwt.encode(
+        {
+            "sub": phone,
+            "role": body.role,
+            "exp": datetime.now(timezone.utc) + timedelta(days=TOKEN_DAYS),
+        },
+        JWT_SECRET,
+        algorithm="HS256",
+    )
+    return {"token": token, "role": body.role, "phone": phone}
+
+
+bearer = HTTPBearer(auto_error=False)
+
+
+def current_claims(
+    creds: HTTPAuthorizationCredentials | None = Depends(bearer),
+) -> dict:
+    if creds is None:
+        raise HTTPException(status_code=401, detail="Login required")
+    try:
+        return jwt.decode(creds.credentials, JWT_SECRET, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+
+@app.get("/auth/me")
+def whoami(claims: dict = Depends(current_claims)):
+    return {"phone": claims["sub"], "role": claims["role"]}      
